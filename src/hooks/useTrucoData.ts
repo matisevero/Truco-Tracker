@@ -1,6 +1,7 @@
-import { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useRef, useCallback } from 'react';
 import { collection, query, onSnapshot, orderBy, where, getDocs } from 'firebase/firestore';
-import { db, handleFirestoreError, OperationType, auth } from '../firebase';
+import { db, handleFirestoreError, OperationType } from '../firebase';
+import { useAuthState } from './useAuthState';
 
 export interface Player {
   id: string;
@@ -11,6 +12,8 @@ export interface Player {
   phone?: string;
   photoUrl?: string;
   linkedUserId?: string;
+  /** Marca al jugador que representa al dueño de la cuenta ("Yo") */
+  isSelf?: boolean;
 }
 
 export interface PointEvent {
@@ -35,112 +38,120 @@ export interface Match {
   pointHistory?: PointEvent[];
   startedAt?: any;
   durationMs?: number;
+  abandoned?: boolean;
 }
 
-// Ordena y deduplica un array de matches por ID, más reciente primero
-function mergeMatches(a: Match[], b: Match[]): Match[] {
+export function matchTime(m: Match): number {
+  const d = m.date;
+  if (!d) return Date.now(); // serverTimestamp pendiente → es "ahora"
+  if (typeof d.toDate === 'function') return d.toDate().getTime();
+  return new Date(d).getTime();
+}
+
+// Ordena y deduplica matches por ID, más reciente primero
+function mergeMatches(...lists: Match[][]): Match[] {
   const map = new Map<string, Match>();
-  [...a, ...b].forEach(m => map.set(m.id, m));
-  return Array.from(map.values()).sort((x, y) => {
-    const dx = x.date?.toDate?.()?.getTime() ?? 0;
-    const dy = y.date?.toDate?.()?.getTime() ?? 0;
-    return dy - dx;
-  });
+  lists.flat().forEach(m => map.set(m.id, m));
+  return Array.from(map.values()).sort((x, y) => matchTime(y) - matchTime(x));
+}
+
+/** Nombre de un jugador: primero la lista propia, después los nombres guardados en el partido */
+export function resolvePlayerName(id: string, players: Player[], match?: Match): string {
+  const p = players.find(pl => pl.id === id);
+  if (p) return p.name;
+  if (match) {
+    const iu = match.teamUs.indexOf(id);
+    if (iu >= 0 && match.teamUsNames?.[iu]) return match.teamUsNames[iu];
+    const it = match.teamThem.indexOf(id);
+    if (it >= 0 && match.teamThemNames?.[it]) return match.teamThemNames[it];
+  }
+  return 'Jugador';
 }
 
 export function useTrucoData() {
+  const { user } = useAuthState();
+  const uid = user?.uid;
+  const email = user && !user.isAnonymous ? user.email : null;
+
   const [players, setPlayers] = useState<Player[]>([]);
   const [matches, setMatches] = useState<Match[]>([]);
   const [loading, setLoading] = useState(true);
   const [linkedPlayerId, setLinkedPlayerId] = useState<string | null>(null);
 
-  // Refs para poder mergear desde cualquier listener
-  const ownMatchesRef = useRef<Match[]>([]);
-  const linkedMatchesRef = useRef<Match[]>([]);
+  const ownRef = useRef<Match[]>([]);
+  const linkedUsRef = useRef<Match[]>([]);
+  const linkedThemRef = useRef<Match[]>([]);
 
-  // Paso 1: buscar si el usuario tiene un jugador vinculado por email
+  const publish = useCallback(() => {
+    setMatches(mergeMatches(ownRef.current, linkedUsRef.current, linkedThemRef.current));
+  }, []);
+
+  // Paso 1: buscar si otro usuario cargó un jugador con mi email (me "vinculó")
   useEffect(() => {
-    const user = auth.currentUser;
-    if (!user || user.isAnonymous || !user.email) return;
+    setLinkedPlayerId(null);
+    if (!uid || !email) return;
+    let cancelled = false;
+    getDocs(query(collection(db, 'players'), where('email', '==', email)))
+      .then(snap => {
+        if (cancelled) return;
+        const external = snap.docs.find(d => d.data().createdBy !== uid);
+        if (external) setLinkedPlayerId(external.id);
+      })
+      .catch(() => { /* no crítico: requiere la regla de lectura por email */ });
+    return () => { cancelled = true; };
+  }, [uid, email]);
 
-    const findLinked = async () => {
-      try {
-        const snap = await getDocs(
-          query(collection(db, 'players'), where('email', '==', user.email))
-        );
-        if (!snap.empty) {
-          // Tomar el jugador que no sea del propio usuario (fue creado por otro)
-          const external = snap.docs.find(d => d.data().createdBy !== user.uid);
-          if (external) setLinkedPlayerId(external.id);
-        }
-      } catch (e) {
-        // No crítico
-      }
-    };
-
-    findLinked();
-  }, [auth.currentUser?.uid]);
-
-  // Paso 2: suscribir a jugadores y partidos (propios + vinculados)
+  // Paso 2: jugadores y partidos propios
   useEffect(() => {
-    const user = auth.currentUser;
-    if (!user) return;
+    if (!uid) return;
+    ownRef.current = [];
+    setLoading(true);
 
-    const uid = user.uid;
-
-    // ── Jugadores propios ──────────────────────────────────
     const unsubPlayers = onSnapshot(
       query(collection(db, 'players'), where('createdBy', '==', uid), orderBy('createdAt', 'desc')),
       snap => setPlayers(snap.docs.map(d => ({ id: d.id, ...d.data() } as Player))),
       err => handleFirestoreError(err, OperationType.LIST, 'players')
     );
 
-    // ── Partidos propios ───────────────────────────────────
-    const unsubOwnMatches = onSnapshot(
+    const unsubOwn = onSnapshot(
       query(collection(db, 'matches'), where('createdBy', '==', uid), orderBy('date', 'desc')),
       snap => {
-        ownMatchesRef.current = snap.docs.map(d => ({ id: d.id, ...d.data() } as Match));
-        setMatches(mergeMatches(ownMatchesRef.current, linkedMatchesRef.current));
+        ownRef.current = snap.docs.map(d => ({ id: d.id, ...d.data() } as Match));
+        publish();
         setLoading(false);
       },
-      err => handleFirestoreError(err, OperationType.LIST, 'matches')
+      err => { setLoading(false); handleFirestoreError(err, OperationType.LIST, 'matches'); }
     );
 
-    // ── Partidos donde el usuario es jugador vinculado ─────
-    let unsubLinkedUs: (() => void) | null = null;
-    let unsubLinkedThem: (() => void) | null = null;
+    return () => { unsubPlayers(); unsubOwn(); };
+  }, [uid, publish]);
 
-    if (linkedPlayerId) {
-      // Partidos donde el jugador vinculado está en teamUs
-      unsubLinkedUs = onSnapshot(
-        query(collection(db, 'matches'), where('teamUs', 'array-contains', linkedPlayerId)),
-        snap => {
-          const linked = snap.docs.map(d => ({ id: d.id, ...d.data() } as Match));
-          linkedMatchesRef.current = mergeMatches(linked, linkedMatchesRef.current);
-          setMatches(mergeMatches(ownMatchesRef.current, linkedMatchesRef.current));
-        },
-        () => {} // silencioso
-      );
+  // Paso 3: partidos de otros donde aparezco como jugador vinculado
+  useEffect(() => {
+    linkedUsRef.current = [];
+    linkedThemRef.current = [];
+    publish();
+    if (!uid || !linkedPlayerId) return;
 
-      // Partidos donde el jugador vinculado está en teamThem
-      unsubLinkedThem = onSnapshot(
-        query(collection(db, 'matches'), where('teamThem', 'array-contains', linkedPlayerId)),
-        snap => {
-          const linked = snap.docs.map(d => ({ id: d.id, ...d.data() } as Match));
-          linkedMatchesRef.current = mergeMatches(linked, linkedMatchesRef.current);
-          setMatches(mergeMatches(ownMatchesRef.current, linkedMatchesRef.current));
-        },
-        () => {} // silencioso
-      );
-    }
+    const unsubUs = onSnapshot(
+      query(collection(db, 'matches'), where('teamUs', 'array-contains', linkedPlayerId)),
+      snap => { linkedUsRef.current = snap.docs.map(d => ({ id: d.id, ...d.data() } as Match)); publish(); },
+      () => {}
+    );
+    const unsubThem = onSnapshot(
+      query(collection(db, 'matches'), where('teamThem', 'array-contains', linkedPlayerId)),
+      snap => { linkedThemRef.current = snap.docs.map(d => ({ id: d.id, ...d.data() } as Match)); publish(); },
+      () => {}
+    );
+    return () => { unsubUs(); unsubThem(); };
+  }, [uid, linkedPlayerId, publish]);
 
-    return () => {
-      unsubPlayers();
-      unsubOwnMatches();
-      unsubLinkedUs?.();
-      unsubLinkedThem?.();
-    };
-  }, [linkedPlayerId]);
+  const selfPlayer = players.find(p => p.isSelf) || null;
+  /** ID que me representa en las estadísticas: mi jugador "Yo" o el que me vinculó otro usuario */
+  const meIds = [selfPlayer?.id, linkedPlayerId].filter(Boolean) as string[];
 
-  return { players, matches, loading, linkedPlayerId };
+  const nameOf = useCallback((id: string, match?: Match) => resolvePlayerName(id, players, match), [players]);
+  const isOwn = useCallback((m: Match) => m.createdBy === uid, [uid]);
+
+  return { players, matches, loading, linkedPlayerId, selfPlayer, meIds, nameOf, isOwn, uid };
 }

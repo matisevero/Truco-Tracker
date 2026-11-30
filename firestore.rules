@@ -18,11 +18,24 @@ service cloud.firestore {
 
     // ── Players ────────────────────────────────────────────────────────────
     match /players/{playerId} {
-      allow read, write: if request.auth != null
-                          && (
-                            request.auth.uid == resource.data.createdBy
-                            || request.auth.uid == request.resource.data.createdBy
-                          );
+      // Lectura: el dueño, o el usuario cuyo email de Google figura en el jugador
+      // (así un amigo "vinculado" puede encontrarse y ver los partidos en común)
+      allow read: if request.auth != null
+                  && (
+                    resource.data.createdBy == request.auth.uid
+                    || (request.auth.token.email != null
+                        && resource.data.get('email', null) == request.auth.token.email)
+                  );
+
+      allow create: if request.auth != null
+                    && request.resource.data.createdBy == request.auth.uid;
+
+      allow update: if request.auth != null
+                    && resource.data.createdBy == request.auth.uid
+                    && request.resource.data.createdBy == request.auth.uid;
+
+      allow delete: if request.auth != null
+                    && resource.data.createdBy == request.auth.uid;
     }
 
   }
