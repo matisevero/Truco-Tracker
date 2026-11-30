@@ -16,14 +16,23 @@ export const signInWithGoogle = async () => {
   }
 };
 
-export const linkWithGoogle = async () => {
+/** Vincula la cuenta de invitado con Google. Devuelve un mensaje de error legible o null si salió bien. */
+export const linkWithGoogle = async (): Promise<string | null> => {
   const provider = new GoogleAuthProvider();
   try {
     if (auth.currentUser) {
       await linkWithPopup(auth.currentUser, provider);
+      await auth.currentUser.reload();
     }
-  } catch (error) {
+    return null;
+  } catch (error: any) {
     console.error("Error linking with Google", error);
+    if (error?.code === 'auth/credential-already-in-use' || error?.code === 'auth/email-already-in-use') {
+      return 'Esa cuenta de Google ya tiene datos en Truco Tracker. Cerrá sesión y entrá con Google (los datos de invitado no se pasan).';
+    }
+    if (error?.code === 'auth/popup-closed-by-user' || error?.code === 'auth/cancelled-popup-request') return null;
+    if (error?.code === 'auth/popup-blocked') return 'El navegador bloqueó la ventana de Google. Permití las ventanas emergentes e intentá de nuevo.';
+    return 'No se pudo vincular la cuenta. Intentá de nuevo.';
   }
 };
 

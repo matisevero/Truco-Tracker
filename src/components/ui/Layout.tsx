@@ -1,22 +1,24 @@
+import type React from 'react';
 import { Link, Outlet, useLocation } from 'react-router-dom';
+import { Toaster, Avatar } from './common';
 import { BarChart2, Users, History, LogOut, Settings } from 'lucide-react';
 import { signInWithGoogle, logOut, signInAsGuest } from '../../firebase';
 import { useAuthState } from '../../hooks/useAuthState';
 
-const SpadaIcon = ({ size = 24, className = "" }: { size?: number; className?: string }) => (
-  <svg width={size} height={size} className={className} fill="currentColor" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg">
+const SpadaIcon = ({ size = 24, className = "", style }: { size?: number; className?: string; style?: React.CSSProperties }) => (
+  <svg width={size} height={size} className={className} style={style} fill="currentColor" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg">
     <path d="M6.272,22.414l4.2-4.2.929.93a1,1,0,1,0,1.414-1.414l-.774-.775,8.8-5.869a1,1,0,0,0,.445-.832V3.707a1,1,0,0,0-1-1H13.747a1,1,0,0,0-.832.445l-5.869,8.8-.774-.774A1,1,0,1,0,4.858,12.6l.93.93-4.2,4.2a1,1,0,0,0,0,1.414l3.272,3.272A1,1,0,0,0,6.272,22.414Zm8.01-17.707h5.011v5.01L10.6,15.511c-.1-.1-2.25-2.25-2.113-2.113ZM7.2,14.94,9.06,16.8l-3.495,3.5L3.707,18.435Z" />
   </svg>
 );
 
-const OroIcon = ({ size = 20, className = "" }: { size?: number; className?: string }) => (
-  <svg width={size} height={size} className={className} viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
+const OroIcon = ({ size = 20, className = "", style }: { size?: number; className?: string; style?: React.CSSProperties }) => (
+  <svg width={size} height={size} className={className} style={style} viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
     <path d="M12 10V14M21 12C21 16.9706 16.9706 21 12 21C7.02944 21 3 16.9706 3 12C3 7.02944 7.02944 3 12 3C16.9706 3 21 7.02944 21 12ZM17 12C17 14.7614 14.7614 17 12 17C9.23858 17 7 14.7614 7 12C7 9.23858 9.23858 7 12 7C14.7614 7 17 9.23858 17 12Z" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
   </svg>
 );
 
-const CopaIcon = ({ size = 20, className = "" }: { size?: number; className?: string }) => (
-  <svg width={size} height={size} className={className} viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
+const CopaIcon = ({ size = 20, className = "", style }: { size?: number; className?: string; style?: React.CSSProperties }) => (
+  <svg width={size} height={size} className={className} style={style} viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
     <path d="M12.0002 16C6.24021 16 5.21983 10.2595 5.03907 5.70647C4.98879 4.43998 4.96365 3.80673 5.43937 3.22083C5.91508 2.63494 6.48445 2.53887 7.62318 2.34674C8.74724 2.15709 10.2166 2 12.0002 2C13.7837 2 15.2531 2.15709 16.3771 2.34674C17.5159 2.53887 18.0852 2.63494 18.5609 3.22083C19.0367 3.80673 19.0115 4.43998 18.9612 5.70647C18.7805 10.2595 17.7601 16 12.0002 16Z" stroke="currentColor" strokeWidth="1.5" />
     <path d="M19 5L19.9486 5.31621C20.9387 5.64623 21.4337 5.81124 21.7168 6.20408C22 6.59692 22 7.11873 21.9999 8.16234V8.23487C21.9999 9.09561 21.9999 9.52598 21.7927 9.87809C21.5855 10.2302 21.2093 10.4392 20.4569 10.8572L17.5 12.5" stroke="currentColor" strokeWidth="1.5" />
     <path d="M5 5L4.05132 5.31621C3.06126 5.64623 2.56623 5.81124 2.2831 6.20408C2 6.59692 2 7.11873 2 8.16234V8.23487C2.00003 9.09561 2.00004 9.52598 2.20723 9.87809C2.41441 10.2302 2.79063 10.4392 3.54305 10.8572L6.5 12.5" stroke="currentColor" strokeWidth="1.5" />
@@ -26,8 +28,8 @@ const CopaIcon = ({ size = 20, className = "" }: { size?: number; className?: st
   </svg>
 );
 
-const BastoIcon = ({ size = 20, className = "" }: { size?: number; className?: string }) => (
-  <svg width={size} height={size} className={className} viewBox="0 0 512 512" xmlns="http://www.w3.org/2000/svg">
+const BastoIcon = ({ size = 20, className = "", style }: { size?: number; className?: string; style?: React.CSSProperties }) => (
+  <svg width={size} height={size} className={className} style={style} viewBox="0 0 512 512" xmlns="http://www.w3.org/2000/svg">
     <path fill="currentColor" d="M328.5 32.86l-11.2 2.46-24.6 110.98-62.1-48.6c-1.5 2.4-2.6 4.6-3 6.8-.9 3.7-.5 7.6 2.3 13l58.2 47.6-12.9 93.5-2.4 2.2c-57.5 53.5-130.5 102.9-198.52 153 9.71 2.4 18.73 6.9 25.22 14.3 7 7.8 9.9 18.3 10.1 28.7C226.7 353.3 375.8 223.5 473 114.2c2.2-8.5.9-10.9-1.3-13.4-1.4-1.73-4.4-3.63-7.7-5.83C427.2 131.7 362.8 196.9 316.8 229.4l-16.9 12zM292.4 374.9c-25.4 6.8-50 9.3-74.5 10.1-6.9 6.1-13.7 12.2-20.5 18.3 17.2 0 34.6-.5 52.4-2.4 11.8 23 33.9 36.3 53 49.5l10.2-14.8c-17.4-12-33.9-22.6-43.8-37.3 9.1-1.5 18.4-3.5 27.8-6zm-234.53 55c-8.44.2-15.64 3-18.86 6.9-1.35 1.7-1.73 5 .1 10.3 1.83 5.4 5.79 11.6 9.31 15.4 4.78 5.2 12.43 11.1 19.57 14.2 7.13 3 12.6 3.2 16.09.9 3.67-2.4 6.98-9.2 7.44-17.2.46-8.1-2.11-16.5-5.48-20.3-4.41-5-14.5-9.4-24.48-10.1-1.25-.1-2.48-.1-3.68-.1z" />
   </svg>
 );
@@ -153,7 +155,7 @@ export default function Layout() {
                 { Icon: BastoIcon, color: '#006400', label: 'Jugadores', desc: 'Némesis incluido' },
               ].map(({ Icon, color, label, desc }) => (
                 <div key={label} className="rounded-xl p-3 flex flex-col gap-1.5" style={{ background: '#F4F1EA', border: '1px solid #E5E0D8' }}>
-                  <Icon size={20} className="" style={{ color }} />
+                  <Icon size={20} style={{ color }} />
                   <p className="text-xs font-bold uppercase tracking-wider text-pulperia-ink font-sans">{label}</p>
                   <p className="text-[11px] font-sans" style={{ color: '#888' }}>{desc}</p>
                 </div>
@@ -188,30 +190,30 @@ export default function Layout() {
   }
 
   const navItems = [
-    { path: '/', label: 'Partido', icon: SpadaIcon },
-    { path: '/stats', label: 'Estadísticas', icon: BarChart2 },
-    { path: '/players', label: 'Jugadores', icon: Users },
-    { path: '/history', label: 'Historial', icon: History },
-    { path: '/settings', label: 'Perfil', icon: Settings },
+    { path: '/', label: 'Partido', short: 'Partido', icon: SpadaIcon },
+    { path: '/stats', label: 'Estadísticas', short: 'Stats', icon: BarChart2 },
+    { path: '/players', label: 'Jugadores', short: 'Jugadores', icon: Users },
+    { path: '/history', label: 'Historial', short: 'Historial', icon: History },
+    { path: '/settings', label: 'Perfil', short: 'Perfil', icon: Settings },
   ];
 
   return (
     <div className="min-h-screen bg-pulperia-bg flex flex-col md:flex-row">
       {/* Mobile Nav */}
-      <nav className="md:hidden fixed bottom-0 left-0 right-0 bg-pulperia-card border-t border-pulperia-border z-50 flex justify-around p-2 pb-safe shadow-[0_-4px_12px_rgba(44,42,41,0.05)]">
+      <nav className="md:hidden fixed bottom-0 left-0 right-0 bg-pulperia-card border-t border-pulperia-border z-50 flex justify-around px-1 pt-1.5 pb-safe shadow-[0_-4px_12px_rgba(44,42,41,0.05)]">
         {navItems.map((item) => {
           const Icon = item.icon;
-          const isActive = location.pathname === item.path;
+          const isActive = item.path === '/' ? location.pathname === '/' : location.pathname.startsWith(item.path);
           return (
             <Link
               key={item.path}
               to={item.path}
-              className={`flex flex-col items-center p-2 rounded-lg transition-colors ${
+              className={`flex-1 min-w-0 flex flex-col items-center py-1.5 rounded-lg transition-colors ${
                 isActive ? 'text-pulperia-red' : 'text-pulperia-ink/40'
               }`}
             >
-              <Icon size={24} />
-              <span className="text-[10px] mt-1 font-bold">{item.label}</span>
+              <Icon size={22} />
+              <span className="text-[10px] mt-1 font-bold font-sans truncate max-w-full">{item.short}</span>
             </Link>
           );
         })}
@@ -226,7 +228,7 @@ export default function Layout() {
         <nav className="flex-1 px-4 py-6 space-y-2">
           {navItems.map((item) => {
             const Icon = item.icon;
-            const isActive = location.pathname === item.path;
+            const isActive = item.path === '/' ? location.pathname === '/' : location.pathname.startsWith(item.path);
             return (
               <Link
                 key={item.path}
@@ -244,11 +246,7 @@ export default function Layout() {
         <div className="p-4 border-t border-pulperia-border">
           <div className="flex items-center justify-between px-4 py-2">
             <div className="flex items-center space-x-3 overflow-hidden">
-              <img
-                src={user.photoURL || `https://api.dicebear.com/7.x/avataaars/svg?seed=${encodeURIComponent(user?.displayName || 'Invitado')}`}
-                alt=""
-                className="w-8 h-8 rounded-full border border-pulperia-gold bg-pulperia-bg"
-              />
+              <Avatar name={user.displayName || 'Invitado'} photoUrl={user.photoURL} size={32} className="border-pulperia-gold" />
               <span className="text-sm font-bold text-pulperia-ink truncate">
                 {user.isAnonymous ? 'Invitado' : user.displayName}
               </span>
@@ -260,8 +258,10 @@ export default function Layout() {
         </div>
       </aside>
 
+      <Toaster />
+
       {/* Main Content */}
-      <main className="flex-1 md:ml-64 pb-20 md:pb-0">
+      <main className="flex-1 md:ml-64 pb-24 md:pb-0 min-w-0">
         <div className="max-w-5xl mx-auto p-4 md:p-8">
           <Outlet />
         </div>

@@ -1,8 +1,10 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { useParams, Link } from 'react-router-dom';
 import { doc, onSnapshot } from 'firebase/firestore';
 import { db } from '../firebase';
-import { Trophy, Wifi, WifiOff } from 'lucide-react';
+import { Trophy, Wifi, WifiOff, Share2, BarChart2 } from 'lucide-react';
+import { winnerOf, shareOrCopy } from '../utils/stats';
+import { Toaster, toast } from '../components/ui/common';
 
 interface LiveMatch {
   id: string;
@@ -11,6 +13,7 @@ interface LiveMatch {
   scoreUs: number;
   scoreThem: number;
   status: 'in-progress' | 'completed';
+  createdBy?: string;
   pointHistory?: { id: string; team: 'Us' | 'Them'; points: number; reason: string; timestamp: number }[];
 }
 
@@ -21,6 +24,7 @@ export default function LiveMatchPage() {
   const [notFound, setNotFound] = useState(false);
   const [connected, setConnected] = useState(true);
   const [pulse, setPulse] = useState(false);
+  const pulseTimer = useRef<any>(null);
 
   useEffect(() => {
     if (!id) return;
@@ -42,10 +46,12 @@ export default function LiveMatchPage() {
           scoreUs: data.scoreUs,
           scoreThem: data.scoreThem,
           status: data.status,
+          createdBy: data.createdBy,
           pointHistory: data.pointHistory || [],
         });
         setPulse(true);
-        setTimeout(() => setPulse(false), 600);
+        clearTimeout(pulseTimer.current);
+        pulseTimer.current = setTimeout(() => setPulse(false), 600);
         setLoading(false);
       },
       () => {
@@ -54,7 +60,7 @@ export default function LiveMatchPage() {
       }
     );
 
-    return () => unsub();
+    return () => { unsub(); clearTimeout(pulseTimer.current); };
   }, [id]);
 
   if (loading) {
@@ -85,11 +91,17 @@ export default function LiveMatchPage() {
 
   if (!match) return null;
 
-  const usWon = match.scoreUs >= 30;
-  const themWon = match.scoreThem >= 30;
   const finished = match.status === 'completed';
+  const winner = winnerOf(match);
+  const usWon = finished ? winner === 'Us' : match.scoreUs >= 30;
+  const themWon = finished ? winner === 'Them' : match.scoreThem >= 30;
   const usNames = match.teamUsNames.join(' & ');
   const themNames = match.teamThemNames.join(' & ');
+
+  const share = async () => {
+    const r = await shareOrCopy(`🃏 Seguí el truco en vivo!\n${usNames} vs ${themNames} (${match.scoreUs}-${match.scoreThem})\n${window.location.href}`, 'Truco en vivo');
+    if (r === 'copied') toast('Link copiado');
+  };
 
   return (
     <div className="min-h-screen bg-pulperia-bg flex flex-col">
@@ -113,7 +125,7 @@ export default function LiveMatchPage() {
           <div className="w-full bg-amber-50 border border-amber-200 rounded-2xl px-4 py-3 flex items-center gap-3 fileteado-border">
             <Trophy className="text-amber-500 shrink-0" size={22} />
             <p className="text-sm font-bold text-amber-800 font-serif">
-              Partido finalizado · Ganó <span className="text-pulperia-red">{usWon ? usNames : themNames}</span>
+              Partido finalizado · {winner ? <>Ganó <span className="text-pulperia-red">{winner === 'Us' ? usNames : themNames}</span></> : 'Empate'}
             </p>
           </div>
         ) : (
@@ -134,7 +146,7 @@ export default function LiveMatchPage() {
               <div className="absolute top-0 left-0 w-full h-1 bg-pulperia-blue" />
               <p className="text-[10px] font-bold tracking-widest uppercase text-pulperia-ink/50 mb-1">Nosotros</p>
               <p className="text-sm font-bold text-pulperia-blue text-center leading-tight mb-3 font-serif">{usNames}</p>
-              <div className={`text-[5rem] font-black leading-none tabular-nums transition-all duration-300 ${usWon ? 'text-pulperia-blue' : 'text-pulperia-ink'}`}>
+              <div className={`text-[5.5rem] font-bebas leading-none transition-all duration-300 ${usWon ? 'text-pulperia-blue' : 'text-pulperia-ink'}`}>
                 {match.scoreUs}
               </div>
               <p className="text-[10px] font-bold tracking-widest uppercase text-pulperia-ink/40 mt-2">
@@ -154,7 +166,7 @@ export default function LiveMatchPage() {
               <div className="absolute top-0 left-0 w-full h-1 bg-pulperia-red" />
               <p className="text-[10px] font-bold tracking-widest uppercase text-pulperia-ink/50 mb-1">Ellos</p>
               <p className="text-sm font-bold text-pulperia-red text-center leading-tight mb-3 font-serif">{themNames}</p>
-              <div className={`text-[5rem] font-black leading-none tabular-nums transition-all duration-300 ${themWon ? 'text-pulperia-red' : 'text-pulperia-ink'}`}>
+              <div className={`text-[5.5rem] font-bebas leading-none transition-all duration-300 ${themWon ? 'text-pulperia-red' : 'text-pulperia-ink'}`}>
                 {match.scoreThem}
               </div>
               <p className="text-[10px] font-bold tracking-widest uppercase text-pulperia-ink/40 mt-2">
@@ -200,6 +212,17 @@ export default function LiveMatchPage() {
           </div>
         )}
 
+        <div className="w-full grid grid-cols-2 gap-2 font-sans">
+          <button onClick={share} className="flex items-center justify-center gap-2 py-2.5 bg-pulperia-card border border-pulperia-border rounded-xl text-sm font-bold text-pulperia-ink hover:bg-pulperia-bg">
+            <Share2 size={16} /> Compartir
+          </button>
+          {match.createdBy ? (
+            <Link to={`/s/${match.createdBy}`} className="flex items-center justify-center gap-2 py-2.5 bg-pulperia-card border border-pulperia-border rounded-xl text-sm font-bold text-pulperia-ink hover:bg-pulperia-bg">
+              <BarChart2 size={16} /> Estadísticas
+            </Link>
+          ) : <span />}
+        </div>
+
         {/* CTA para descargar la app */}
         <div className="w-full text-center py-4">
           <p className="text-xs text-pulperia-ink/40 font-serif italic mb-2">¿Querés registrar tus propios partidos?</p>
@@ -212,6 +235,7 @@ export default function LiveMatchPage() {
         </div>
 
       </main>
+      <Toaster />
     </div>
   );
 }

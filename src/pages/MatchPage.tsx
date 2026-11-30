@@ -1,13 +1,15 @@
 import { useState, useRef, useEffect } from 'react';
 import { collection, addDoc, serverTimestamp, doc, updateDoc, deleteDoc } from 'firebase/firestore';
-import { db, auth, handleFirestoreError, OperationType, signInWithGoogle } from '../firebase';
-import { useTrucoData, Match, Player, PointEvent } from '../hooks/useTrucoData';
+import { db, auth, handleFirestoreError, OperationType } from '../firebase';
+import { useTrucoData, PointEvent, Match } from '../hooks/useTrucoData';
 import { getSpanishCardAvatar } from '../utils/avatar';
-import { Plus, Minus, Check, Users, Trophy, RotateCcw, Shuffle, Share2, X, Sparkles, AlertCircle, LogOut, Flag, Search, Menu, Maximize, Minimize } from 'lucide-react';
+import { Plus, Minus, Check, Users, RotateCcw, Shuffle, Share2, X, Sparkles, AlertCircle, Flag, Search, Maximize, Minimize, Repeat, Radio, UserPlus } from 'lucide-react';
 import { Link } from 'react-router-dom';
+import { toast } from '../components/ui/common';
+import { shareOrCopy } from '../utils/stats';
 
 export default function MatchPage() {
-  const { players, matches } = useTrucoData();
+  const { players, matches, isOwn, nameOf } = useTrucoData();
   const [teamUsSelection, setTeamUsSelection] = useState<string[]>([]);
   const [teamThemSelection, setTeamThemSelection] = useState<string[]>([]);
 
@@ -28,9 +30,10 @@ export default function MatchPage() {
   const [tapAccumThem, setTapAccumThem] = useState(0);
   const tapTimerUs = useRef<any>(null);
   const tapTimerThem = useRef<any>(null);
+  const tapCountUs = useRef(0);
+  const tapCountThem = useRef(0);
   const TAP_DELAY = 800; // ms de pausa antes de confirmar
   
-  const [floatingMenuOpen, setFloatingMenuOpen] = useState(false);
   const [elapsedSeconds, setElapsedSeconds] = useState(0);
   const [showBuenas, setShowBuenas] = useState<'Us' | 'Them' | null>(null);
   const [showOnboarding, setShowOnboarding] = useState(() => !localStorage.getItem('trucoOnboardingSeen'));
@@ -38,15 +41,18 @@ export default function MatchPage() {
   const prevScoreThem = useRef(0);
   const [isFullscreen, setIsFullscreen] = useState(false);
 
+  const canFullscreen = typeof document !== 'undefined' && !!document.documentElement.requestFullscreen;
   const toggleFullscreen = async () => {
-    if (!document.fullscreenElement) {
-      await document.documentElement.requestFullscreen();
-      setIsFullscreen(true);
-      try { await (screen.orientation as any).lock('landscape'); } catch (_) {}
-    } else {
-      try { (screen.orientation as any).unlock(); } catch (_) {}
-      await document.exitFullscreen();
-      setIsFullscreen(false);
+    try {
+      if (!document.fullscreenElement) {
+        await document.documentElement.requestFullscreen();
+        setIsFullscreen(true);
+      } else {
+        await document.exitFullscreen();
+        setIsFullscreen(false);
+      }
+    } catch (_) {
+      toast('Tu navegador no permite pantalla completa');
     }
   };
 
@@ -67,13 +73,17 @@ export default function MatchPage() {
     setShowGuestWarning(false);
   };
   
-  const historyEndRef = useRef<HTMLDivElement>(null);
   const wakeLockRef = useRef<any>(null);
 
-  // Find if there's an in-progress match
-  const currentMatch = matches.find(m => m.status === 'in-progress');
+  // Partido en curso propio (los de otros usuarios donde estoy vinculado se muestran como "en vivo")
+  const currentMatch = matches.find(m => m.status === 'in-progress' && isOwn(m));
+  const othersLive = matches.filter(m => m.status === 'in-progress' && !isOwn(m));
+  const lastCompleted = matches.find(m => m.status === 'completed' && isOwn(m));
   // Solo el creador del partido puede sumar puntos o finalizarlo
-  const isOwner = currentMatch?.createdBy === auth.currentUser?.uid;
+  const isOwner = !!currentMatch;
+  // Referencia siempre actualizada para evitar cierres "viejos" en timers y toques rápidos
+  const matchRef = useRef<Match | undefined>(currentMatch);
+  matchRef.current = currentMatch;
 
   // Cronómetro — actualiza cada segundo mientras hay partido en curso
   useEffect(() => {
@@ -83,6 +93,12 @@ export default function MatchPage() {
     tick();
     const id = setInterval(tick, 1000);
     return () => clearInterval(id);
+  }, [currentMatch?.id]);
+
+  // Al cambiar de partido, arrancar desde el puntaje actual (evita mostrar "¡Buenas!" al recargar)
+  useEffect(() => {
+    prevScoreUs.current = currentMatch?.scoreUs ?? 0;
+    prevScoreThem.current = currentMatch?.scoreThem ?? 0;
   }, [currentMatch?.id]);
 
   // Animación de "¡Buenas!" cuando algún equipo llega a 15
@@ -144,42 +160,40 @@ export default function MatchPage() {
 
   // Toca el número grande → acumula y después de TAP_DELAY ms confirma
   const tapScore = (team: 'Us' | 'Them') => {
-    if (!isOwner) return; // solo el dueño puede tocar (se evalúa más abajo pero por seguridad)
-    if (team === 'Us') {
-      setTapAccumUs(prev => prev + 1);
-      if (tapTimerUs.current) clearTimeout(tapTimerUs.current);
-      tapTimerUs.current = setTimeout(() => {
-        setTapAccumUs(prev => {
-          if (prev > 0) updateScore('Us', prev, prev === 1 ? 'Punto' : `${prev} Puntos`);
-          return 0;
-        });
-      }, TAP_DELAY);
-    } else {
-      setTapAccumThem(prev => prev + 1);
-      if (tapTimerThem.current) clearTimeout(tapTimerThem.current);
-      tapTimerThem.current = setTimeout(() => {
-        setTapAccumThem(prev => {
-          if (prev > 0) updateScore('Them', prev, prev === 1 ? 'Punto' : `${prev} Puntos`);
-          return 0;
-        });
-      }, TAP_DELAY);
-    }
+    if (!isOwner) return;
+    const countRef = team === 'Us' ? tapCountUs : tapCountThem;
+    const timerRef = team === 'Us' ? tapTimerUs : tapTimerThem;
+    const setAccum = team === 'Us' ? setTapAccumUs : setTapAccumThem;
+    countRef.current += 1;
+    setAccum(countRef.current);
+    if (timerRef.current) clearTimeout(timerRef.current);
+    timerRef.current = setTimeout(() => {
+      const n = countRef.current;
+      countRef.current = 0;
+      setAccum(0);
+      if (n > 0) updateScore(team, n, n === 1 ? 'Punto' : `${n} Puntos`);
+    }, TAP_DELAY);
   };
 
-  const startMatch = async () => {
-    if (teamUsSelection.length === 0 || teamThemSelection.length === 0) {
-      alert("Selecciona al menos un jugador por equipo.");
+  useEffect(() => () => {
+    clearTimeout(tapTimerUs.current);
+    clearTimeout(tapTimerThem.current);
+  }, []);
+
+  const startMatch = async (us: string[] = teamUsSelection, them: string[] = teamThemSelection) => {
+    if (us.length === 0 || them.length === 0) {
+      toast('Elegí al menos un jugador por equipo');
       return;
     }
     try {
       await addDoc(collection(db, 'matches'), {
         date: serverTimestamp(),
         startedAt: serverTimestamp(),
-        teamUs: teamUsSelection,
-        teamThem: teamThemSelection,
+        teamUs: us,
+        teamThem: them,
         // Nombres denormalizados para la vista pública sin auth
-        teamUsNames: teamUsSelection.map(id => players.find(p => p.id === id)?.name || 'Jugador'),
-        teamThemNames: teamThemSelection.map(id => players.find(p => p.id === id)?.name || 'Jugador'),
+        teamUsNames: us.map(id => nameOf(id, lastCompleted)),
+        teamThemNames: them.map(id => nameOf(id, lastCompleted)),
         scoreUs: 0,
         scoreThem: 0,
         status: 'in-progress',
@@ -190,11 +204,31 @@ export default function MatchPage() {
     }
   };
 
-  const updateScore = async (team: 'Us' | 'Them', change: number, reason: string = 'Puntos') => {
+  // Crear un jugador al vuelo desde el buscador y sumarlo al equipo
+  const quickAddPlayer = async (team: 'Us' | 'Them', rawName: string) => {
+    const name = rawName.trim();
+    if (!name) return;
+    try {
+      const ref = await addDoc(collection(db, 'players'), {
+        name,
+        createdBy: auth.currentUser?.uid,
+        createdAt: serverTimestamp(),
+      });
+      togglePlayer(team, ref.id);
+      toast(`${name} agregado`);
+    } catch (error) {
+      handleFirestoreError(error, OperationType.CREATE, 'players');
+    }
+  };
+
+  const updateScore = async (team: 'Us' | 'Them', requested: number, reason: string = 'Puntos') => {
+    const currentMatch = matchRef.current;
     if (!currentMatch) return;
-    const newScore = team === 'Us'
-      ? Math.max(0, Math.min(30, currentMatch.scoreUs + change))
-      : Math.max(0, Math.min(30, currentMatch.scoreThem + change));
+    const prevScore = team === 'Us' ? currentMatch.scoreUs : currentMatch.scoreThem;
+    const newScore = Math.max(0, Math.min(30, prevScore + requested));
+    // Lo que realmente se suma (no se puede pasar de 30): así el historial coincide con el marcador
+    const change = requested > 0 ? newScore - prevScore : requested;
+    if (requested > 0 && change === 0) return;
 
     let newHistory = [...(currentMatch.pointHistory || [])];
 
@@ -232,6 +266,8 @@ export default function MatchPage() {
       }
     }
 
+    // Actualización optimista de la referencia para toques muy rápidos
+    matchRef.current = { ...currentMatch, [`score${team}`]: newScore, pointHistory: newHistory } as Match;
     try {
       await updateDoc(doc(db, 'matches', currentMatch.id), {
         [`score${team}`]: newScore,
@@ -243,6 +279,7 @@ export default function MatchPage() {
   };
 
   const undoLastPoint = async () => {
+    const currentMatch = matchRef.current;
     if (!currentMatch || !currentMatch.pointHistory || currentMatch.pointHistory.length === 0) return;
     
     const history = [...currentMatch.pointHistory];
@@ -285,8 +322,11 @@ export default function MatchPage() {
   const abandonMatch = async () => {
     if (!currentMatch) return;
     try {
+      const startTime = currentMatch.startedAt?.toDate?.()?.getTime() ?? Date.now();
       await updateDoc(doc(db, 'matches', currentMatch.id), {
-        status: 'completed'
+        status: 'completed',
+        abandoned: true,
+        durationMs: Date.now() - startTime,
       });
       setTeamUsSelection([]);
       setTeamThemSelection([]);
@@ -333,7 +373,7 @@ export default function MatchPage() {
         return prev.filter(id => id !== playerId);
       }
       if (prev.length >= 6) {
-        alert("Máximo 6 jugadores (3 vs 3).");
+        toast('Máximo 6 jugadores (3 vs 3)');
         return prev;
       }
       return [...prev, playerId];
@@ -342,7 +382,7 @@ export default function MatchPage() {
 
   const executeShuffle = () => {
     if (shuffleSelectedPlayers.length < 2) {
-      alert("Se necesitan al menos 2 jugadores para sortear.");
+      toast('Se necesitan al menos 2 jugadores para sortear');
       return;
     }
     
@@ -368,31 +408,18 @@ export default function MatchPage() {
   const shareMatch = async () => {
     if (!currentMatch) return;
 
-    const usNames = currentMatch.teamUsNames?.join(' & ')
-      || currentMatch.teamUs.map(id => players.find(p => p.id === id)?.name || 'Jugador').join(' & ');
-    const themNames = currentMatch.teamThemNames?.join(' & ')
-      || currentMatch.teamThem.map(id => players.find(p => p.id === id)?.name || 'Jugador').join(' & ');
+    const usNames = currentMatch.teamUs.map(id => nameOf(id, currentMatch)).join(' & ');
+    const themNames = currentMatch.teamThem.map(id => nameOf(id, currentMatch)).join(' & ');
 
     const liveUrl = `${window.location.origin}/match/${currentMatch.id}`;
     // La URL va dentro del texto para que siempre aparezca en WhatsApp y otras apps
-    const shareText = `🃏 Seguí el truco en vivo!\n${usNames} vs ${themNames}\n${liveUrl}`;
-
-    try {
-      if (navigator.share) {
-        await navigator.share({
-          title: 'Truco en vivo',
-          text: shareText,
-        });
-      } else {
-        await navigator.clipboard.writeText(shareText);
-        alert('¡Link copiado! Pegalo donde quieras.');
-      }
-    } catch (error: any) {
-      if (error?.name !== 'AbortError') {
-        console.error('Error sharing:', error);
-      }
-    }
+    const shareText = `🃏 Seguí el truco en vivo!\n${usNames} vs ${themNames} (${currentMatch.scoreUs}-${currentMatch.scoreThem})\n${liveUrl}`;
+    const r = await shareOrCopy(shareText, 'Truco en vivo');
+    if (r === 'copied') toast('¡Link copiado! Pegalo donde quieras');
   };
+
+  const teamLabel = (ids: string[], m?: Match) => ids.map(id => nameOf(id, m)).join(' & ');
+
 
   const formatTime = (s: number) => {
     const m = Math.floor(s / 60).toString().padStart(2, '0');
@@ -400,17 +427,152 @@ export default function MatchPage() {
     return `${m}:${ss}`;
   };
 
+  const sharedOverlays = (
+    <>
+      {showGuestWarning && !showOnboarding && (
+        <div className="fixed inset-0 bg-black/60 flex items-center justify-center z-50 p-4 animate-in fade-in">
+          <div className="card-espanola p-6 max-w-sm w-full shadow-xl relative">
+            <button onClick={dismissGuestWarning} className="absolute top-4 right-4 text-pulperia-ink/50 hover:text-pulperia-ink transition-colors">
+              <X size={20} />
+            </button>
+            <div className="flex items-center gap-3 mb-4 text-pulperia-red">
+              <AlertCircle size={28} />
+              <h3 className="text-2xl font-bold font-serif">Modo Invitado</h3>
+            </div>
+            <p className="text-pulperia-ink/80 text-sm mb-6 font-serif">
+              Estás usando la aplicación como invitado. Si cierras sesión o cambias de dispositivo, <strong>perderás tu historial de partidos y estadísticas</strong>.
+              <br/><br/>
+              Para guardar tu progreso y usar todas las funciones, inicia sesión con Google desde la sección de Perfil.
+            </p>
+            <div className="flex gap-3">
+              <button onClick={dismissGuestWarning} className="w-full py-3 px-4 bg-pulperia-red text-white rounded-xl font-bold hover:bg-red-800 transition-colors shadow-sm">
+                Entendido
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Onboarding de primer uso */}
+      {showOnboarding && (
+        <div className="fixed inset-0 bg-black/70 flex items-center justify-center z-50 p-4 animate-in fade-in">
+          <div className="card-espanola p-6 max-w-sm w-full shadow-xl">
+            <div className="text-center mb-5">
+              <div className="text-4xl mb-3">🃏</div>
+              <h3 className="text-2xl font-black text-pulperia-red font-serif">¡Bienvenido al Truco!</h3>
+              <p className="text-pulperia-ink/60 text-sm font-serif italic mt-1">Así es cómo funciona el marcador</p>
+            </div>
+            <div className="space-y-3 mb-6">
+              {[
+                { icon: '👆', title: 'Tocá el número grande', desc: 'Cada toque suma 1 punto. Tocá varias veces rápido para acumular.' },
+                { icon: '🎯', title: 'Usá los botones de abajo', desc: 'Para sumar Envido, Truco, Real Envido, etc. con el valor exacto.' },
+                { icon: '↩️', title: 'Deshacé el último punto', desc: 'Si te equivocás, usá "Deshacer último" en el historial.' },
+                { icon: '📲', title: 'Compartí el partido', desc: 'Con el botón de compartir, tus amigos siguen el tanteador en vivo desde su celu.' },
+              ].map(({ icon, title, desc }) => (
+                <div key={title} className="flex gap-3 items-start">
+                  <span className="text-xl shrink-0">{icon}</span>
+                  <div>
+                    <p className="text-sm font-bold text-pulperia-ink">{title}</p>
+                    <p className="text-xs text-pulperia-ink/60 font-serif">{desc}</p>
+                  </div>
+                </div>
+              ))}
+            </div>
+            <button
+              onClick={() => { localStorage.setItem('trucoOnboardingSeen', '1'); setShowOnboarding(false); }}
+              className="w-full py-3 bg-pulperia-red text-white rounded-xl font-bold hover:bg-red-800 transition-colors shadow-sm"
+            >
+              ¡Entendido, a jugar!
+            </button>
+          </div>
+        </div>
+      )}
+    </>
+  );
+
+  // Dropdown de búsqueda reutilizable para ambos equipos
+  const renderDropdown = (team: 'Us' | 'Them', search: string, close: () => void, clearSearch: () => void) => {
+    const available = players.filter(p =>
+      !teamUsSelection.includes(p.id) &&
+      !teamThemSelection.includes(p.id) &&
+      p.name.toLowerCase().includes(search.trim().toLowerCase())
+    );
+    const exact = players.some(p => p.name.toLowerCase() === search.trim().toLowerCase());
+    return (
+      <div className="absolute z-20 top-full mt-1 left-0 right-0 bg-pulperia-card border border-pulperia-border rounded-xl shadow-lg overflow-hidden max-h-72 overflow-y-auto">
+        {available.slice(0, 8).map(p => (
+          <button
+            key={p.id}
+            onMouseDown={e => { e.preventDefault(); togglePlayer(team, p.id); clearSearch(); close(); }}
+            className="w-full flex items-center gap-3 px-3 py-2.5 hover:bg-pulperia-bg transition-colors text-left"
+          >
+            <img src={p.photoUrl || getSpanishCardAvatar(p.name)} className="w-7 h-7 rounded-full object-cover border border-pulperia-border" alt="" />
+            <span className="text-sm font-bold text-pulperia-ink font-serif truncate">{p.name}</span>
+            {p.isSelf && <span className="ml-auto text-[10px] font-bold uppercase tracking-wider text-pulperia-gold">Yo</span>}
+          </button>
+        ))}
+        {search.trim() && !exact && (
+          <button
+            onMouseDown={e => { e.preventDefault(); quickAddPlayer(team, search); clearSearch(); close(); }}
+            className="w-full flex items-center gap-3 px-3 py-2.5 hover:bg-pulperia-bg transition-colors text-left border-t border-pulperia-border"
+          >
+            <span className="w-7 h-7 rounded-full bg-pulperia-red/10 text-pulperia-red flex items-center justify-center"><UserPlus size={14} /></span>
+            <span className="text-sm font-bold text-pulperia-red font-sans truncate">Crear «{search.trim()}»</span>
+          </button>
+        )}
+        {available.length === 0 && !search.trim() && (
+          <p className="text-xs text-pulperia-ink/40 text-center py-3 italic font-serif">
+            {players.length === 0 ? 'Escribí un nombre para crear el primer jugador' : 'Todos los jugadores ya fueron asignados'}
+          </p>
+        )}
+      </div>
+    );
+  };
+
   if (!currentMatch) {
+    const canRematch = !!lastCompleted && lastCompleted.teamUs.length > 0 && lastCompleted.teamThem.length > 0;
     return (
       <div className="space-y-6 animate-in fade-in duration-500">
+        {/* Partidos en vivo de otros donde participo */}
+        {othersLive.map(m => (
+          <Link
+            key={m.id}
+            to={`/match/${m.id}`}
+            className="flex items-center gap-3 p-3 rounded-xl border border-pulperia-green/30 bg-pulperia-green/5 hover:bg-pulperia-green/10 transition-colors"
+          >
+            <Radio size={18} className="text-pulperia-green shrink-0 animate-pulse" />
+            <div className="min-w-0 flex-1">
+              <p className="text-xs font-bold uppercase tracking-wider text-pulperia-green">Estás jugando en vivo</p>
+              <p className="text-sm font-bold text-pulperia-ink truncate">{teamLabel(m.teamUs, m)} vs {teamLabel(m.teamThem, m)}</p>
+            </div>
+            <span className="font-bebas text-2xl text-pulperia-ink">{m.scoreUs}-{m.scoreThem}</span>
+          </Link>
+        ))}
+
         <header>
           <h1 className="text-3xl font-bold tracking-tight text-pulperia-red font-serif">Nuevo Partido</h1>
-          <p className="text-pulperia-ink/70 text-sm mt-1 font-serif italic">Selecciona los equipos para comenzar.</p>
+          <p className="text-pulperia-ink/70 text-sm mt-1 font-serif italic">Elegí los equipos para comenzar. Podés escribir un nombre nuevo para crearlo al toque.</p>
         </header>
+
+        {canRematch && (
+          <button
+            onClick={() => startMatch(lastCompleted!.teamUs, lastCompleted!.teamThem)}
+            className="w-full card-espanola p-4 flex items-center gap-3 text-left hover:shadow-md transition-shadow"
+          >
+            <span className="w-10 h-10 rounded-full bg-pulperia-gold/15 text-pulperia-gold flex items-center justify-center shrink-0"><Repeat size={20} /></span>
+            <span className="min-w-0 flex-1">
+              <span className="block text-xs font-bold uppercase tracking-wider text-pulperia-ink/50 font-sans">Revancha</span>
+              <span className="block text-sm font-bold text-pulperia-ink truncate">
+                {teamLabel(lastCompleted!.teamUs, lastCompleted)} <span className="text-pulperia-ink/40">vs</span> {teamLabel(lastCompleted!.teamThem, lastCompleted)}
+              </span>
+            </span>
+            <span className="text-xs font-bold text-pulperia-red font-sans shrink-0">Jugar ▸</span>
+          </button>
+        )}
 
         <div className="grid md:grid-cols-2 gap-4">
           {/* Equipo Nosotros */}
-          <div className="card-espanola p-5">
+          <div className="card-espanola p-5 relative focus-within:z-30" style={{ overflow: 'visible' }}>
             <h2 className="text-xl font-bold text-pulperia-ink mb-3 flex items-center gap-2 font-serif">
               <Users className="text-pulperia-blue" size={20} /> Nosotros
             </h2>
@@ -444,51 +606,22 @@ export default function MatchPage() {
                   onChange={e => { setSearchUs(e.target.value); setDropdownUs(true); }}
                   onFocus={() => setDropdownUs(true)}
                   onBlur={() => setTimeout(() => setDropdownUs(false), 150)}
+                  onKeyDown={e => { if (e.key === 'Enter' && searchUs.trim()) { const m = players.find(p => p.name.toLowerCase() === searchUs.trim().toLowerCase() && !teamUsSelection.includes(p.id)); if (m) togglePlayer('Us', m.id); else quickAddPlayer('Us', searchUs); setSearchUs(''); } }}
                   placeholder="Buscar jugador..."
                   className="flex-1 bg-transparent text-sm text-pulperia-ink placeholder:text-pulperia-ink/30 outline-none font-serif"
                 />
               </div>
 
-              {dropdownUs && (
-                <div className="absolute z-20 top-full mt-1 left-0 right-0 bg-pulperia-card border border-pulperia-border rounded-xl shadow-lg overflow-hidden">
-                  {players
-                    .filter(p =>
-                      !teamUsSelection.includes(p.id) &&
-                      !teamThemSelection.includes(p.id) &&
-                      p.name.toLowerCase().includes(searchUs.toLowerCase())
-                    )
-                    .slice(0, 6)
-                    .map(p => (
-                      <button
-                        key={p.id}
-                        onMouseDown={() => { togglePlayer('Us', p.id); setSearchUs(''); setDropdownUs(false); }}
-                        className="w-full flex items-center gap-3 px-3 py-2.5 hover:bg-pulperia-bg transition-colors text-left"
-                      >
-                        <img src={p.photoUrl || getSpanishCardAvatar(p.name)} className="w-7 h-7 rounded-full object-cover border border-pulperia-border" alt="" />
-                        <span className="text-sm font-bold text-pulperia-ink font-serif">{p.name}</span>
-                      </button>
-                    ))
-                  }
-                  {players.filter(p =>
-                    !teamUsSelection.includes(p.id) &&
-                    !teamThemSelection.includes(p.id) &&
-                    p.name.toLowerCase().includes(searchUs.toLowerCase())
-                  ).length === 0 && (
-                    <p className="text-xs text-pulperia-ink/40 text-center py-3 italic font-serif">
-                      {searchUs ? 'Sin resultados' : 'Todos los jugadores ya fueron asignados'}
-                    </p>
-                  )}
-                </div>
-              )}
+              {dropdownUs && renderDropdown('Us', searchUs, () => setDropdownUs(false), () => setSearchUs(''))}
             </div>
 
             {players.length === 0 && (
-              <p className="text-sm text-pulperia-ink/40 font-serif italic mt-2">No hay jugadores. Añade en la pestaña Jugadores.</p>
+              <p className="text-sm text-pulperia-ink/40 font-serif italic mt-2">Todavía no hay jugadores: escribí un nombre arriba para crearlo.</p>
             )}
           </div>
 
           {/* Equipo Ellos */}
-          <div className="card-espanola p-5">
+          <div className="card-espanola p-5 relative focus-within:z-30" style={{ overflow: 'visible' }}>
             <h2 className="text-xl font-bold text-pulperia-ink mb-3 flex items-center gap-2 font-serif">
               <Users className="text-pulperia-red" size={20} /> Ellos
             </h2>
@@ -522,42 +655,13 @@ export default function MatchPage() {
                   onChange={e => { setSearchThem(e.target.value); setDropdownThem(true); }}
                   onFocus={() => setDropdownThem(true)}
                   onBlur={() => setTimeout(() => setDropdownThem(false), 150)}
+                  onKeyDown={e => { if (e.key === 'Enter' && searchThem.trim()) { const m = players.find(p => p.name.toLowerCase() === searchThem.trim().toLowerCase() && !teamThemSelection.includes(p.id)); if (m) togglePlayer('Them', m.id); else quickAddPlayer('Them', searchThem); setSearchThem(''); } }}
                   placeholder="Buscar jugador..."
                   className="flex-1 bg-transparent text-sm text-pulperia-ink placeholder:text-pulperia-ink/30 outline-none font-serif"
                 />
               </div>
 
-              {dropdownThem && (
-                <div className="absolute z-20 top-full mt-1 left-0 right-0 bg-pulperia-card border border-pulperia-border rounded-xl shadow-lg overflow-hidden">
-                  {players
-                    .filter(p =>
-                      !teamThemSelection.includes(p.id) &&
-                      !teamUsSelection.includes(p.id) &&
-                      p.name.toLowerCase().includes(searchThem.toLowerCase())
-                    )
-                    .slice(0, 6)
-                    .map(p => (
-                      <button
-                        key={p.id}
-                        onMouseDown={() => { togglePlayer('Them', p.id); setSearchThem(''); setDropdownThem(false); }}
-                        className="w-full flex items-center gap-3 px-3 py-2.5 hover:bg-pulperia-bg transition-colors text-left"
-                      >
-                        <img src={p.photoUrl || getSpanishCardAvatar(p.name)} className="w-7 h-7 rounded-full object-cover border border-pulperia-border" alt="" />
-                        <span className="text-sm font-bold text-pulperia-ink font-serif">{p.name}</span>
-                      </button>
-                    ))
-                  }
-                  {players.filter(p =>
-                    !teamThemSelection.includes(p.id) &&
-                    !teamUsSelection.includes(p.id) &&
-                    p.name.toLowerCase().includes(searchThem.toLowerCase())
-                  ).length === 0 && (
-                    <p className="text-xs text-pulperia-ink/40 text-center py-3 italic font-serif">
-                      {searchThem ? 'Sin resultados' : 'Todos los jugadores ya fueron asignados'}
-                    </p>
-                  )}
-                </div>
-              )}
+              {dropdownThem && renderDropdown('Them', searchThem, () => setDropdownThem(false), () => setSearchThem(''))}
             </div>
           </div>
         </div>
@@ -570,7 +674,7 @@ export default function MatchPage() {
             <Shuffle size={18} /> Sortear Equipos
           </button>
           <button
-            onClick={startMatch}
+            onClick={() => startMatch()}
             disabled={teamUsSelection.length === 0 || teamThemSelection.length === 0}
             className="flex-1 py-3 bg-pulperia-red text-white rounded-xl font-bold text-base hover:bg-red-800 disabled:opacity-50 disabled:cursor-not-allowed transition-all shadow-sm"
           >
@@ -645,6 +749,7 @@ export default function MatchPage() {
             </div>
           </div>
         )}
+        {sharedOverlays}
       </div>
     );
   }
@@ -654,10 +759,10 @@ export default function MatchPage() {
 
   return (
     <div className="space-y-6 animate-in fade-in duration-500 pb-32">
-      <header className="flex justify-between items-center">
-        <div>
+      <header className="flex flex-wrap justify-between items-center gap-3">
+        <div className="min-w-0">
           <div className="flex items-center gap-3">
-            <h1 className="text-3xl font-bold tracking-tight text-pulperia-red font-serif">Partido en Curso</h1>
+            <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-pulperia-red font-serif">Partido en Curso</h1>
             <span className="text-sm font-mono font-bold text-pulperia-ink/40 bg-pulperia-card border border-pulperia-border px-2 py-0.5 rounded-lg">
               {formatTime(elapsedSeconds)}
             </span>
@@ -692,13 +797,13 @@ export default function MatchPage() {
           >
             <Share2 size={20} />
           </button>
-          <button
+          {canFullscreen && <button
             onClick={toggleFullscreen}
             className="p-2 bg-pulperia-bg border border-pulperia-border text-pulperia-ink rounded-full hover:bg-pulperia-gold/20 transition-colors shadow-sm"
             title={isFullscreen ? 'Salir de pantalla completa' : 'Pantalla completa'}
           >
             {isFullscreen ? <Minimize size={20} /> : <Maximize size={20} />}
-          </button>
+          </button>}
         </div>
       </header>
 
@@ -730,10 +835,10 @@ export default function MatchPage() {
           <div className="p-4 md:p-6 flex flex-col items-center relative bg-pulperia-bg">
             <div className="absolute top-0 left-0 w-full h-1 bg-pulperia-blue" />
             <h2 className="text-xl font-bold text-pulperia-ink mb-1 font-serif">Nosotros</h2>
-            <div className="flex flex-wrap justify-center gap-1 mb-4 h-[56px] overflow-hidden content-start">
+            <div className="flex flex-wrap justify-center gap-1 mb-3 min-h-[24px] max-h-[52px] overflow-hidden content-start">
               {currentMatch.teamUs.map(id => (
-                <span key={id} className="text-[10px] font-bold text-pulperia-ink/70 bg-pulperia-card border border-pulperia-border px-1.5 py-0.5 rounded shadow-sm">
-                  {players.find(p => p.id === id)?.name || 'Jugador'}
+                <span key={id} className="text-[10px] font-bold text-pulperia-ink/70 bg-pulperia-card border border-pulperia-border px-1.5 py-0.5 rounded shadow-sm max-w-full truncate">
+                  {nameOf(id, currentMatch)}
                 </span>
               ))}
             </div>
@@ -746,19 +851,19 @@ export default function MatchPage() {
               {currentMatch.scoreUs > 0 && isOwner && (
                 <button 
                   onClick={(e) => { e.stopPropagation(); updateScore('Us', -1); }} 
-                  className="absolute -top-2 -left-6 w-8 h-8 bg-pulperia-card text-pulperia-ink rounded-full flex items-center justify-center border border-pulperia-border shadow-sm hover:bg-pulperia-gold/20 transition-colors z-10"
+                  className="absolute top-1 -left-10 w-8 h-8 bg-pulperia-card text-pulperia-ink rounded-full flex items-center justify-center border border-pulperia-border shadow-sm hover:bg-pulperia-gold/20 transition-colors z-10"
                 >
                   <Minus size={16} />
                 </button>
               )}
               <div 
                 onClick={() => isOwner && tapScore('Us')}
-                className={`text-[6rem] md:text-[8rem] font-bebas leading-none tracking-tighter text-pulperia-ink select-none transition-transform ${isOwner ? 'cursor-pointer active:scale-95' : 'cursor-default'}`}
+                className={`text-[5.5rem] sm:text-[6rem] md:text-[8rem] font-bebas leading-none text-pulperia-ink select-none transition-transform ${isOwner ? 'cursor-pointer active:scale-95' : 'cursor-default'}`}
               >
                 {currentMatch.scoreUs}
               </div>
               {tapAccumUs > 0 && (
-                <div className="absolute -top-2 -right-6 w-8 h-8 bg-pulperia-blue text-white rounded-full flex items-center justify-center font-black text-sm shadow-md animate-bounce">
+                <div className="absolute top-1 -right-10 w-8 h-8 bg-pulperia-blue text-white rounded-full flex items-center justify-center font-black text-sm shadow-md animate-bounce">
                   +{tapAccumUs}
                 </div>
               )}
@@ -779,6 +884,7 @@ export default function MatchPage() {
                 <button disabled={!isOwner} onClick={() => updateScore('Us', 2, 'Envido / Truco')} className="w-full py-2.5 bg-pulperia-blue/10 text-pulperia-blue rounded-lg font-bold text-sm border border-pulperia-blue/20 hover:bg-pulperia-blue/20 transition-colors shadow-sm disabled:opacity-30 disabled:cursor-not-allowed">+2 Env/Tru</button>
                 <button disabled={!isOwner} onClick={() => updateScore('Us', 3, 'Real Envido / Retruco')} className="w-full py-2.5 bg-pulperia-blue/10 text-pulperia-blue rounded-lg font-bold text-sm border border-pulperia-blue/20 hover:bg-pulperia-blue/20 transition-colors shadow-sm disabled:opacity-30 disabled:cursor-not-allowed">+3 R.Env/Ret</button>
                 <button disabled={!isOwner} onClick={() => updateScore('Us', 4, 'Vale 4')} className="w-full py-2.5 bg-pulperia-blue/10 text-pulperia-blue rounded-lg font-bold text-sm border border-pulperia-blue/20 hover:bg-pulperia-blue/20 transition-colors shadow-sm disabled:opacity-30 disabled:cursor-not-allowed">+4 Vale 4</button>
+                <button disabled={!isOwner} onClick={() => updateScore('Us', Math.max(1, 30 - currentMatch.scoreUs), 'Falta Envido')} className="w-full py-2.5 bg-pulperia-blue/5 text-pulperia-blue rounded-lg font-bold text-sm border border-dashed border-pulperia-blue/30 hover:bg-pulperia-blue/20 transition-colors disabled:opacity-30 disabled:cursor-not-allowed">+{Math.max(1, 30 - currentMatch.scoreUs)} F. Envido</button>
               </div>
               {/* Desktop dividido */}
               <div className="hidden md:flex flex-col gap-2 w-full">
@@ -816,10 +922,10 @@ export default function MatchPage() {
           <div className="p-4 md:p-6 flex flex-col items-center relative bg-pulperia-bg">
             <div className="absolute top-0 left-0 w-full h-1 bg-pulperia-red" />
             <h2 className="text-xl font-bold text-pulperia-ink mb-1 font-serif">Ellos</h2>
-            <div className="flex flex-wrap justify-center gap-1 mb-4 h-[56px] overflow-hidden content-start">
+            <div className="flex flex-wrap justify-center gap-1 mb-3 min-h-[24px] max-h-[52px] overflow-hidden content-start">
               {currentMatch.teamThem.map(id => (
-                <span key={id} className="text-[10px] font-bold text-pulperia-ink/70 bg-pulperia-card border border-pulperia-border px-1.5 py-0.5 rounded shadow-sm">
-                  {players.find(p => p.id === id)?.name || 'Jugador'}
+                <span key={id} className="text-[10px] font-bold text-pulperia-ink/70 bg-pulperia-card border border-pulperia-border px-1.5 py-0.5 rounded shadow-sm max-w-full truncate">
+                  {nameOf(id, currentMatch)}
                 </span>
               ))}
             </div>
@@ -828,23 +934,23 @@ export default function MatchPage() {
               {currentMatch.scoreThem < 15 ? 'Malas' : 'Buenas'}
             </div>
 
-            <div className="relative mb-6">
+            <div className="relative mb-3">
               {currentMatch.scoreThem > 0 && isOwner && (
                 <button 
                   onClick={(e) => { e.stopPropagation(); updateScore('Them', -1); }} 
-                  className="absolute -top-2 -left-6 w-8 h-8 bg-pulperia-card text-pulperia-ink rounded-full flex items-center justify-center border border-pulperia-border shadow-sm hover:bg-pulperia-gold/20 transition-colors z-10"
+                  className="absolute top-1 -left-10 w-8 h-8 bg-pulperia-card text-pulperia-ink rounded-full flex items-center justify-center border border-pulperia-border shadow-sm hover:bg-pulperia-gold/20 transition-colors z-10"
                 >
                   <Minus size={16} />
                 </button>
               )}
               <div 
                 onClick={() => isOwner && tapScore('Them')}
-                className={`text-[6rem] md:text-[8rem] font-bebas leading-none tracking-tighter text-pulperia-ink select-none transition-transform ${isOwner ? 'cursor-pointer active:scale-95' : 'cursor-default'}`}
+                className={`text-[5.5rem] sm:text-[6rem] md:text-[8rem] font-bebas leading-none text-pulperia-ink select-none transition-transform ${isOwner ? 'cursor-pointer active:scale-95' : 'cursor-default'}`}
               >
                 {currentMatch.scoreThem}
               </div>
               {tapAccumThem > 0 && (
-                <div className="absolute -top-2 -right-6 w-8 h-8 bg-pulperia-red text-white rounded-full flex items-center justify-center font-black text-sm shadow-md animate-bounce">
+                <div className="absolute top-1 -right-10 w-8 h-8 bg-pulperia-red text-white rounded-full flex items-center justify-center font-black text-sm shadow-md animate-bounce">
                   +{tapAccumThem}
                 </div>
               )}
@@ -863,6 +969,7 @@ export default function MatchPage() {
                 <button disabled={!isOwner} onClick={() => updateScore('Them', 2, 'Envido / Truco')} className="w-full py-2.5 bg-pulperia-red/10 text-pulperia-red rounded-lg font-bold text-sm border border-pulperia-red/20 hover:bg-pulperia-red/20 transition-colors shadow-sm disabled:opacity-30 disabled:cursor-not-allowed">+2 Env/Tru</button>
                 <button disabled={!isOwner} onClick={() => updateScore('Them', 3, 'Real Envido / Retruco')} className="w-full py-2.5 bg-pulperia-red/10 text-pulperia-red rounded-lg font-bold text-sm border border-pulperia-red/20 hover:bg-pulperia-red/20 transition-colors shadow-sm disabled:opacity-30 disabled:cursor-not-allowed">+3 R.Env/Ret</button>
                 <button disabled={!isOwner} onClick={() => updateScore('Them', 4, 'Vale 4')} className="w-full py-2.5 bg-pulperia-red/10 text-pulperia-red rounded-lg font-bold text-sm border border-pulperia-red/20 hover:bg-pulperia-red/20 transition-colors shadow-sm disabled:opacity-30 disabled:cursor-not-allowed">+4 Vale 4</button>
+                <button disabled={!isOwner} onClick={() => updateScore('Them', Math.max(1, 30 - currentMatch.scoreThem), 'Falta Envido')} className="w-full py-2.5 bg-pulperia-red/5 text-pulperia-red rounded-lg font-bold text-sm border border-dashed border-pulperia-red/30 hover:bg-pulperia-red/20 transition-colors disabled:opacity-30 disabled:cursor-not-allowed">+{Math.max(1, 30 - currentMatch.scoreThem)} F. Envido</button>
               </div>
               {/* Desktop dividido */}
               <div className="hidden md:flex flex-col gap-2 w-full">
@@ -909,7 +1016,7 @@ export default function MatchPage() {
             {(!currentMatch.pointHistory || currentMatch.pointHistory.length === 0) ? (
               <p className="text-sm text-pulperia-ink/40 text-center mt-4 italic font-serif">No hay puntos registrados aún.</p>
             ) : (
-              currentMatch.pointHistory.map((event) => (
+              [...currentMatch.pointHistory].reverse().map((event) => (
                 <div key={event.id} className="grid grid-cols-2 text-sm animate-in slide-in-from-bottom-2 fade-in">
                   <div className={`text-right pr-3 py-1 ${event.team === 'Us' ? 'font-bold text-pulperia-blue' : 'text-transparent'}`}>
                     {event.team === 'Us' ? `+${event.points} (${event.reason})` : '-'}
@@ -920,7 +1027,6 @@ export default function MatchPage() {
                 </div>
               ))
             )}
-            <div ref={historyEndRef} />
           </div>
         </div>
       </div>
@@ -941,7 +1047,7 @@ export default function MatchPage() {
               ¡Truco!
             </h2>
             <h3 className="text-2xl font-bold text-pulperia-ink font-serif mb-2">
-              Ganó <span className="text-pulperia-red">{currentMatch.scoreUs >= 30 ? 'Nosotros' : 'Ellos'}</span>
+              Ganó <span className="text-pulperia-red">{teamLabel(currentMatch.scoreUs >= 30 ? currentMatch.teamUs : currentMatch.teamThem, currentMatch)}</span>
             </h3>
             <p className="text-pulperia-ink/60 font-serif italic text-sm mb-6">
               {currentMatch.scoreUs} — {currentMatch.scoreThem}
@@ -954,6 +1060,14 @@ export default function MatchPage() {
                 <Check size={22} /> Guardar Partido
               </button>
             )}
+            {isOwner && (
+              <button
+                onClick={undoLastPoint}
+                className="w-full mt-2 py-2.5 text-pulperia-ink/60 hover:text-pulperia-ink rounded-xl font-bold text-sm transition-colors flex items-center justify-center gap-2"
+              >
+                <RotateCcw size={16} /> Me equivoqué, deshacer último
+              </button>
+            )}
             {!isOwner && (
               <p className="text-pulperia-ink/50 text-sm italic font-serif">El organizador guardará el resultado.</p>
             )}
@@ -962,48 +1076,17 @@ export default function MatchPage() {
       )}
 
       {/* Barra inferior: Finalizar + menú flotante — solo durante el partido */}
-      <div className="fixed bottom-0 left-0 right-0 md:left-64 z-40 px-4 pb-4 pt-2 bg-gradient-to-t from-pulperia-bg via-pulperia-bg to-transparent">
+      <div className="fixed bottom-[calc(60px+env(safe-area-inset-bottom))] md:bottom-0 left-0 right-0 md:left-64 z-40 px-4 pb-3 md:pb-4 pt-2 bg-gradient-to-t from-pulperia-bg via-pulperia-bg to-transparent">
         <div className="max-w-3xl mx-auto flex gap-2">
           {isOwner && (
             <button
               onClick={() => setIsConfirming(true)}
-              className="flex-1 py-4 bg-pulperia-ink text-white rounded-2xl font-bold text-base hover:bg-zinc-800 transition-all shadow-xl flex items-center justify-center gap-2 border border-pulperia-border"
+              className="flex-1 py-3.5 bg-pulperia-ink text-white rounded-2xl font-bold text-base hover:opacity-90 transition-all shadow-xl flex items-center justify-center gap-2 border border-pulperia-border"
             >
               <Check size={20} /> Finalizar Partido
             </button>
           )}
 
-          {/* Botón de menú — abre las otras secciones sin salir del partido */}
-          <div className="relative md:hidden">
-            {floatingMenuOpen && (
-              <>
-                <div className="fixed inset-0 z-40" onClick={() => setFloatingMenuOpen(false)} />
-                <div className="absolute bottom-full mb-2 right-0 bg-pulperia-card border border-pulperia-border rounded-2xl shadow-xl overflow-hidden z-50 w-48 animate-in slide-in-from-bottom-2 fade-in duration-150">
-                  {[
-                    { path: '/stats', label: 'Estadísticas' },
-                    { path: '/players', label: 'Jugadores' },
-                    { path: '/history', label: 'Historial' },
-                    { path: '/settings', label: 'Perfil' },
-                  ].map(item => (
-                    <Link
-                      key={item.path}
-                      to={item.path}
-                      onClick={() => setFloatingMenuOpen(false)}
-                      className="flex items-center px-4 py-3 text-sm font-semibold font-serif text-pulperia-ink/70 hover:bg-pulperia-bg transition-colors"
-                    >
-                      {item.label}
-                    </Link>
-                  ))}
-                </div>
-              </>
-            )}
-            <button
-              onClick={() => setFloatingMenuOpen(prev => !prev)}
-              className="h-full px-4 bg-pulperia-card border border-pulperia-border text-pulperia-ink rounded-2xl shadow-xl flex items-center justify-center transition-all hover:bg-pulperia-bg active:scale-95"
-            >
-              {floatingMenuOpen ? <X size={22} /> : <Menu size={22} />}
-            </button>
-          </div>
         </div>
       </div>
 
@@ -1040,6 +1123,8 @@ export default function MatchPage() {
         </div>
       )}
 
+      {sharedOverlays}
+
       {/* Modal: Irse al mazo (borra el partido sin guardar) */}
       {isConfirmingMazo && (
         <div className="fixed inset-0 bg-black/60 flex items-center justify-center z-50 p-4 animate-in fade-in">
@@ -1059,64 +1144,6 @@ export default function MatchPage() {
         </div>
       )}
 
-      {showGuestWarning && (
-        <div className="fixed inset-0 bg-black/60 flex items-center justify-center z-50 p-4 animate-in fade-in">
-          <div className="card-espanola p-6 max-w-sm w-full shadow-xl relative">
-            <button onClick={dismissGuestWarning} className="absolute top-4 right-4 text-pulperia-ink/50 hover:text-pulperia-ink transition-colors">
-              <X size={20} />
-            </button>
-            <div className="flex items-center gap-3 mb-4 text-pulperia-red">
-              <AlertCircle size={28} />
-              <h3 className="text-2xl font-bold font-serif">Modo Invitado</h3>
-            </div>
-            <p className="text-pulperia-ink/80 text-sm mb-6 font-serif">
-              Estás usando la aplicación como invitado. Si cierras sesión o cambias de dispositivo, <strong>perderás tu historial de partidos y estadísticas</strong>.
-              <br/><br/>
-              Para guardar tu progreso y usar todas las funciones, inicia sesión con Google desde la sección de Perfil.
-            </p>
-            <div className="flex gap-3">
-              <button onClick={dismissGuestWarning} className="w-full py-3 px-4 bg-pulperia-red text-white rounded-xl font-bold hover:bg-red-800 transition-colors shadow-sm">
-                Entendido
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Onboarding de primer uso */}
-      {showOnboarding && !currentMatch && (
-        <div className="fixed inset-0 bg-black/70 flex items-center justify-center z-50 p-4 animate-in fade-in">
-          <div className="card-espanola p-6 max-w-sm w-full shadow-xl">
-            <div className="text-center mb-5">
-              <div className="text-4xl mb-3">🃏</div>
-              <h3 className="text-2xl font-black text-pulperia-red font-serif">¡Bienvenido al Truco!</h3>
-              <p className="text-pulperia-ink/60 text-sm font-serif italic mt-1">Así es cómo funciona el marcador</p>
-            </div>
-            <div className="space-y-3 mb-6">
-              {[
-                { icon: '👆', title: 'Tocá el número grande', desc: 'Cada toque suma 1 punto. Tocá varias veces rápido para acumular.' },
-                { icon: '🎯', title: 'Usá los botones de abajo', desc: 'Para sumar Envido, Truco, Real Envido, etc. con el valor exacto.' },
-                { icon: '↩️', title: 'Deshacé el último punto', desc: 'Si te equivocás, usá "Deshacer último" en el historial.' },
-                { icon: '📱', title: 'Modo pantalla completa', desc: 'Tocá el ícono ⛶ para esconder el browser y ver solo el marcador.' },
-              ].map(({ icon, title, desc }) => (
-                <div key={title} className="flex gap-3 items-start">
-                  <span className="text-xl shrink-0">{icon}</span>
-                  <div>
-                    <p className="text-sm font-bold text-pulperia-ink">{title}</p>
-                    <p className="text-xs text-pulperia-ink/60 font-serif">{desc}</p>
-                  </div>
-                </div>
-              ))}
-            </div>
-            <button
-              onClick={() => { localStorage.setItem('trucoOnboardingSeen', '1'); setShowOnboarding(false); }}
-              className="w-full py-3 bg-pulperia-red text-white rounded-xl font-bold hover:bg-red-800 transition-colors shadow-sm"
-            >
-              ¡Entendido, a jugar!
-            </button>
-          </div>
-        </div>
-      )}
     </div>
   );
 }
